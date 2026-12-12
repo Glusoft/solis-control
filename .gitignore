@@ -1,0 +1,19 @@
+# Secrets and site settings
+.env
+
+# Data, logs and state written at run time
+energy.db*
+*.log
+*_state.json
+profile_trial.json
+summer_trial_passed
+events.json
+dispatch_log.jsonl
+*.csv
+
+# Personal paperwork and manufacturer manuals
+docs/
+
+__pycache__/
+.DS_Store
+venv/

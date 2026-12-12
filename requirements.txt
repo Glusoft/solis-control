@@ -1,0 +1,2 @@
+# Only needed for the power chart in the daily email; everything else is standard library.
+Pillow>=10.1
