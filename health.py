@@ -98,7 +98,7 @@ def solis_scheduler(env):
 
 def automation(con, now):
     """Each job leaves a file or a database row when it runs; report any that have gone quiet."""
-    title, stale = "Automation on the Pi", []
+    title, stale = "Scheduled jobs", []
     limits = (("smart-charge controller", "controller_state.json", 20), ("settings guard", "profile_state.json", 45),
               ("standard-rate alert", "alert_state.json", 45))
     for name, fname, limit in limits:
@@ -183,7 +183,7 @@ def run(env, r=None):
                      ("Inverter settings", lambda: settings(con, now)),
                      ("Settings changed by something else", lambda: restored(con, now)),
                      ("Solis cloud scheduling", lambda: solis_scheduler(env)),
-                     ("Automation on the Pi", lambda: automation(con, now)),
+                     ("Scheduled jobs", lambda: automation(con, now)),
                      ("Octopus smart-charge lookups", lambda: octopus_lookups(con, now)),
                      ("Car charging at standard rate", lambda: standard_rate_alerts(con, now)),
                      ("Data collection", lambda: collection_errors(con, now)),

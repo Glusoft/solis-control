@@ -139,6 +139,33 @@ ready rather than at a fixed time.
 To update a running copy, pull or copy the new `.py` files over the old ones. State
 and history live in files the repository ignores, so they are left alone.
 
+## Running it in Docker instead
+
+If you would rather not set up Python and cron, the repository includes a Dockerfile
+that runs the same schedule in a container.
+
+```sh
+mkdir data
+cp .env.example data/.env       # then fill it in, as under "Setting up"
+docker compose up -d --build
+```
+
+Everything the scripts write (the database, logs and state) goes in the `data` folder
+beside `.env`, so it survives rebuilding the image.
+
+Run the check-only commands first, before starting the schedule:
+
+```sh
+docker compose run --rm solis-control python3 profiles.py
+docker compose run --rm solis-control python3 health.py
+docker compose run --rm solis-control python3 alert.py --test
+```
+
+`docker compose logs -f` shows what each job printed. To update, pull the new code and
+run `docker compose up -d --build` again.
+
+Run either the container or the cron lines above, not both.
+
 ## The scripts
 
 | Script | Runs | What it does |
@@ -191,6 +218,58 @@ it, summer runs with the winter settings.
 python3 profiles.py --arm-trial 2026-06-01   # use the summer settings for that one night
 python3 profiles.py --trial-passed           # accept them; summer then applies May to August
 ```
+
+## Best practice for saving money
+
+The scripts make sure the battery is full of cheap electricity every morning. How much
+that saves depends mostly on a few habits.
+
+**Car charging**
+
+- Plug the car in and let Octopus schedule it. A "bump" or "boost" charge in the
+  Octopus app is billed at the standard rate outside 23:30 to 05:30, roughly six times
+  the cheap rate.
+- Switch off any charging timer in the car or the charger itself. If the car starts
+  charging the moment it is plugged in, Octopus cannot move it to cheap hours.
+- Check that every car is still connected to Octopus. A car that has dropped off the
+  Octopus app charges at whatever rate applies when you plug it in.
+- Octopus gives six hours of cheap smart charging in each midday-to-midday period.
+  Charging beyond that is billed at the standard rate, so top up little and often
+  rather than running the car down and doing one long charge.
+- Act on the alert email. It means something is drawing car-sized power at the
+  standard rate right now.
+
+**The house**
+
+- Run timed appliances after 23:30: dishwasher, washing machine, tumble dryer,
+  immersion heater. Starting at 23:00 instead of 23:35 costs about six times as much.
+- Find your background load. The power chart in the daily email shows what the house
+  draws when nothing obvious is on. Every 10 W that runs all day costs about £1 a
+  month once the battery is empty.
+- Watch when the battery runs out. The lower panel of the chart shows it. Everything
+  the house uses between that moment and 23:30 is bought at the standard rate, so that
+  is the time of day to move usage away from.
+
+**The battery and inverter**
+
+- Leave the automation's settings alone in the Solis app. It will put them back, and
+  in the meantime an overnight charge can be missed.
+- Read the health check at the top of the daily email. A missed overnight charge
+  costs a full day at the standard rate, and the check tells you the same morning.
+- In summer, do not fill the battery overnight. Leave room for solar; that is what the
+  summer profile is for.
+- If the battery is empty by mid-afternoon most days in winter, a second battery is
+  the only thing that fixes it. The "Battery: cost and saving" table in the email
+  gives you real figures to judge the payback from.
+
+**The bill**
+
+- The latest day's costs are provisional. Octopus can price a smart charge at the
+  standard rate at first and correct those half-hours some hours later, so do not
+  worry about one expensive-looking day until it has settled.
+- Check settled days now and then for car charging billed at the standard rate. If
+  Octopus scheduled the charge and still billed it at the standard rate, query it with
+  them.
 
 ## Inverter settings used
 

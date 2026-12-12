@@ -1,0 +1,6 @@
+# The schedule from the README, with output sent to the container log.
+*/5 * * * *     root cd /data && python3 controller.py --live > /proc/1/fd/1 2>&1
+3-59/5 * * * *  root cd /data && python3 alert.py > /proc/1/fd/1 2>&1
+2-59/10 * * * * root cd /data && python3 collect.py > /proc/1/fd/1 2>&1
+7-59/10 * * * * root cd /data && python3 profiles.py --live > /proc/1/fd/1 2>&1
+30 7 * * *      root cd /data && python3 report.py --send > /proc/1/fd/1 2>&1

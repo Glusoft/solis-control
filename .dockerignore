@@ -1,0 +1,11 @@
+.git
+.env
+data/
+docs/
+energy.db*
+*.log
+*_state.json
+events.json
+*.csv
+__pycache__/
+venv/

@@ -1,0 +1,6 @@
+services:
+  solis-control:
+    build: .
+    restart: unless-stopped
+    volumes:
+      - ./data:/data

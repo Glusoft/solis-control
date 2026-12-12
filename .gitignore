@@ -17,3 +17,6 @@ docs/
 __pycache__/
 .DS_Store
 venv/
+
+# Docker data folder (.env, database, logs, state)
+data/
