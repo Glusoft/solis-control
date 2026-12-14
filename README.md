@@ -186,7 +186,11 @@ Files written at run time, all ignored by git: `energy.db`, `*.log`, `*_state.js
 
 | Where | What | Default |
 |---|---|---|
-| `profiles.py`, `PROFILES` | Overnight charge window and target for each season | 23:30 to 08:00 to 100%, except summer |
+| `.env`, `CHEAPSTART` and `CHEAPEND` | When your cheap rate runs | 23:30 to 05:30 |
+| `.env`, `BATTERYCOUNT` and `BATTERYKWH` | How many batteries, and the size of each | 1 of 4.8 kWh |
+| `.env`, `EXPORTRATEP` | What you are paid for export | blank: no export |
+| `profiles.py`, `BASE` | Months and charge target for each season, for one 4.8 kWh battery | 100%, except summer (45%) |
+| `profiles.py`, `DAY_KWH` | What your house takes from the battery on a day with no solar | 14.5 kWh |
 | `profiles.py`, `FIXED` | Discharge floor and force-charge level | 12% and 10% |
 | `alert.py`, `THRESHOLD_KW` | House load that counts as a car charging | 6 kW (a 7 kW charger) |
 | `.env`, `STANDARDRATEP` and `CHEAPRATEP` | Your unit rates, used when Octopus's figures are missing | 30.77p and 5.23p |
@@ -203,8 +207,10 @@ of season needs nothing from you.
 | Summer | May to August | 23:30 to 05:30, to 45% | Enough for the morning; solar fills the rest |
 | Autumn | September and October | 23:30 to 08:00, to 100% | As spring |
 
-The months, times and targets are the `PROFILES` table at the top of `profiles.py`.
-The daily email states which profile is active and whether the inverter matches it.
+The table shows the defaults: one 4.8 kWh battery, no export, cheap rate 23:30 to
+05:30. `python3 profiles.py --show` prints the table for your own settings. The months
+and base targets are the `BASE` table at the top of `profiles.py`. The daily email
+states which profile is active and whether the inverter matches it.
 
 The window runs to 08:00, later than the cheap rate ends at 05:30. The battery is
 already full by then and takes no more from the grid; the slot just holds it, so it
@@ -218,6 +224,27 @@ it, summer runs with the winter settings.
 python3 profiles.py --arm-trial 2026-06-01   # use the summer settings for that one night
 python3 profiles.py --trial-passed           # accept them; summer then applies May to August
 ```
+
+### More batteries, and export
+
+Three settings in `.env` change the charge targets. The times never change.
+
+- **`BATTERYCOUNT` and `BATTERYKWH`.** With no paid export, solar that the battery has
+  no room for is wasted. So a bigger battery is charged to the same amount of energy,
+  which is a lower percentage, and the rest is left for the sun. In summer that is
+  the energy the 45% target gives one battery (two batteries: 28%). In spring and autumn, once the battery
+  holds more than `DAY_KWH`, it is charged to a day's use and no further (four
+  batteries: 88%). Winter always fills to 100%.
+- **`EXPORTRATEP`.** If you are paid more for export than a cheap-rate unit costs
+  after charging losses (5.23p / 0.9 = 5.8p), room for solar is worth nothing: every
+  profile fills to 100% and the solar the house does not use is sold. The summer trial
+  no longer applies. At a lower export rate, or none, the leave-room targets stay.
+
+`DAY_KWH` and the summer target are measured from one house. Set them from your own
+daily email before relying on the targets for a large battery. Two things the scripts do not
+do: they never change the inverter's export limit, and they never discharge the
+battery to the grid. Check also that the inverter's charge current can fill your
+batteries within the cheap window; the scripts do not set it for the overnight slot.
 
 ## Best practice for saving money
 
@@ -256,8 +283,8 @@ that saves depends mostly on a few habits.
   in the meantime an overnight charge can be missed.
 - Read the health check at the top of the daily email. A missed overnight charge
   costs a full day at the standard rate, and the check tells you the same morning.
-- In summer, do not fill the battery overnight. Leave room for solar; that is what the
-  summer profile is for.
+- In summer, do not fill the battery overnight unless you are paid for export. Leave
+  room for solar; that is what the summer profile is for.
 - If the battery is empty by mid-afternoon most days in winter, a second battery is
   the only thing that fixes it. The "Battery: cost and saving" table in the email
   gives you real figures to judge the payback from.

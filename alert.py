@@ -1,7 +1,7 @@
 """Email an alert when the car appears to be charging at the standard rate.
 
 Run every 5 minutes. It alerts when the house load stays above THRESHOLD_KW for
-two readings in a row, outside the 23:30-05:30 cheap window, while Octopus has
+two readings in a row, outside the cheap-rate window, while Octopus has
 no smart-charge slot covering the present moment. One email per episode.
 
 Usage:  python3 alert.py          # normal run
@@ -16,7 +16,7 @@ sys.path.insert(0, HERE)
 from solis import load_env, call
 from octo import gql, get_token
 from report import send, FONT, INK, INK2
-from config import INVERTER_SN, STANDARD_P, CHEAP_P
+from config import INVERTER_SN, STANDARD_P, CHEAP_P, in_cheap_window
 import db
 
 LONDON = ZoneInfo("Europe/London")
@@ -44,11 +44,6 @@ def log(msg):
         f.write(f"{datetime.now().isoformat(timespec='seconds')} {msg}\n")
     db.log_action("alert", msg)
     print(msg)
-
-
-def in_cheap_window(t):
-    m = t.hour * 60 + t.minute
-    return m >= 23 * 60 + 30 or m < 5 * 60 + 30
 
 
 def octopus_view(env, now):

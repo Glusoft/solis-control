@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from solis import load_env, call
-from config import INVERTER_SN
+from config import INVERTER_SN, BATTERY_COUNT, BATTERY_KWH, EXPORT_P, CHEAP_P, CHEAP_START, CHEAP_END
 import db
 
 LONDON = ZoneInfo("Europe/London")
@@ -27,19 +27,59 @@ MODE_GRID_CHARGE = "33"    # self-use with grid charging allowed; without it the
 STATE = os.path.join(HERE, "profile_state.json")
 LOGFILE = os.path.join(HERE, "profile.log")
 
-# months -> profile. Times are UK local time; "soc" is the overnight charge target (%).
-PROFILES = {
-    "Winter": dict(months=(11, 12, 1, 2), start="23:30", end="08:00", soc=100,
+FLOOR = int(FIXED[1][2])   # % the battery is never discharged below
+DAY_KWH = 14.5             # what the house takes from the battery on a day with no solar
+BASE_KWH = 4.8             # the battery size the targets in BASE were set for
+# The battery is held full until this time, past the end of the cheap rate, so that a car still
+# charging in the morning does not drain it. If the cheap rate ends later, the hold ends with it.
+HOLD_UNTIL = max("08:00", CHEAP_END) if CHEAP_END <= "12:00" else CHEAP_END
+CHARGE_LOSS = 0.9          # share of grid electricity put into the battery that comes back out
+
+# months -> profile, for one 4.8 kWh battery and no export. Times are UK local time and follow the
+# cheap-rate window in .env; "soc" is the
+# overnight charge target (%). resolve() below adjusts the targets for the batteries and export
+# rate given in .env, and PROFILES is the result.
+BASE = {
+    "Winter": dict(months=(11, 12, 1, 2), start=CHEAP_START, end=HOLD_UNTIL, soc=100,
                    why="little solar: fill overnight, hold through morning car charging"),
-    "Spring": dict(months=(3, 4), start="23:30", end="08:00", soc=100,
+    "Spring": dict(months=(3, 4), start=CHEAP_START, end=HOLD_UNTIL, soc=100,
                    why="house still uses more than the sun gives: fill overnight, solar refills by day"),
     # needs_trial: until a one-night trial has been run and marked as passed
     # (python3 profiles.py --trial-passed), summer runs with the winter settings.
-    "Summer": dict(months=(5, 6, 7, 8), start="23:30", end="05:30", soc=45, needs_trial=True,
+    "Summer": dict(months=(5, 6, 7, 8), start=CHEAP_START, end=CHEAP_END, soc=45, needs_trial=True,
                    why="enough for the morning; solar fills the rest"),
-    "Autumn": dict(months=(9, 10), start="23:30", end="08:00", soc=100,
+    "Autumn": dict(months=(9, 10), start=CHEAP_START, end=HOLD_UNTIL, soc=100,
                    why="house still uses more than the sun gives: fill overnight, solar refills by day"),
 }
+
+
+def resolve(count=BATTERY_COUNT, each_kwh=BATTERY_KWH, export_p=EXPORT_P, cheap_p=CHEAP_P):
+    """BASE with the charge targets adjusted for the battery capacity and the export rate.
+
+    Only the targets change, never the times. With no paid export, solar the battery has no room
+    for is wasted, so a larger battery is charged to the same kWh as before (a lower %), leaving
+    the rest for solar. When export pays more than a cheap-rate kWh costs after charging losses,
+    room for solar is worth nothing: fill every night and let the solar go to the grid.
+    """
+    total = count * each_kwh
+    usable = total * (100 - FLOOR) / 100
+    pct = lambda kwh: max(FLOOR + 5, min(100, round(FLOOR + 100 * kwh / total)))
+    out = {}
+    for name, base in BASE.items():
+        p = dict(base)
+        if export_p > cheap_p / CHARGE_LOSS:
+            if p["soc"] != 100:
+                p.update(soc=100, why="export pays more than cheap-rate charging costs: fill overnight, sell the solar")
+                p.pop("needs_trial", None)
+        elif name == "Summer":
+            p["soc"] = pct((p["soc"] - FLOOR) / 100 * BASE_KWH)     # the same kWh as on the base battery
+        elif name != "Winter" and usable > DAY_KWH and pct(DAY_KWH) < 100:
+            p.update(soc=pct(DAY_KWH), why="battery holds more than a day's use: charge a day's worth, leave the rest for solar")
+        out[name] = p
+    return out
+
+
+PROFILES = resolve()
 
 
 TRIAL = os.path.join(HERE, "profile_trial.json")          # {"night_of": "YYYY-MM-DD"}: run summer settings for one night
@@ -182,6 +222,8 @@ def load_state():
 
 def main():
     if "--show" in sys.argv:
+        print(f"{BATTERY_COUNT} x {BATTERY_KWH:g} kWh battery, " + (f"export paid at {EXPORT_P:g}p/kWh" if EXPORT_P else "no export")
+              + f", cheap rate {CHEAP_START}-{CHEAP_END}")
         for name, p in PROFILES.items():
             print(f"{name:<7} months {p['months']}  {p['start']}-{p['end']}  to {p['soc']}%  ({p['why']})")
         return

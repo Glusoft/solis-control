@@ -17,13 +17,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from solis import load_env, call
 from octo import gql, get_token
-from config import INVERTER_SN, FOLLOW_SMART_SLOTS
+from config import INVERTER_SN, FOLLOW_SMART_SLOTS, CHEAP_START
 import db
 
 CID_SLOT2_TIME, CID_SLOT2_SOC, CID_SLOT2_CURRENT, CID_CLOCK = 5949, 5929, 5951, 56
 SLOT2_SOC, SLOT2_CURRENT = "100", "50"
 EMPTY = "00:00-00:00"
-HOLD_FALLBACK = ("23:30", "08:00")     # overnight hold (UK local) if no profile has been recorded yet
+HOLD_FALLBACK = (CHEAP_START, "08:00")     # overnight hold (UK local) if no profile has been recorded yet
 LEAD = timedelta(minutes=6)             # act on slots starting within this time
 MIN_LENGTH = timedelta(minutes=5)
 MAX_MANAGED_HOURS = 6.0                 # Octopus fair-use cap per 24 hours
@@ -129,6 +129,20 @@ def hold_window():
     return tuple(map(int, start.split(":"))), tuple(map(int, end.split(":")))
 
 
+def free_period(inv_now, shift):
+    """(start, end) in inverter time of the current gap between overnight holds, or the next gap if a hold is running."""
+    hold_start, hold_end = hold_window()
+    day = inv_now.replace(second=0, microsecond=0)
+    for d in (-1, 0, 1):
+        lo = day.replace(hour=hold_end[0], minute=hold_end[1]) + timedelta(days=d) + shift
+        hi = day.replace(hour=hold_start[0], minute=hold_start[1]) + timedelta(days=d) + shift
+        if hi <= lo:              # the hold starts after midnight, so the gap runs into the next day
+            hi += timedelta(days=1)
+        if inv_now < hi:
+            break
+    return lo + timedelta(minutes=1), hi     # end is rounded down by the caller; slot 1 starts rounded up
+
+
 def desired_slot(blocks, used_hours, now_utc, offset, have=None):
     """Slot 2 value in inverter clock time, or EMPTY. `have` is the slot now on the inverter."""
     if used_hours >= MAX_MANAGED_HOURS:
@@ -140,11 +154,8 @@ def desired_slot(blocks, used_hours, now_utc, offset, have=None):
         inv_now = now_utc.astimezone(LONDON).replace(tzinfo=None) + shift
         s_inv = s.astimezone(LONDON).replace(tzinfo=None) + shift
         e_inv = e.astimezone(LONDON).replace(tzinfo=None) + shift
-        day = inv_now.replace(second=0, microsecond=0)
         # Slot 2 must stay clear of the overnight hold (slot 1), whose times come from the active profile.
-        hold_start, hold_end = hold_window()
-        lo = day.replace(hour=hold_end[0], minute=hold_end[1]) + shift + timedelta(minutes=1)
-        hi = day.replace(hour=hold_start[0], minute=hold_start[1]) + shift     # rounded down below; slot 1 starts rounded up
+        lo, hi = free_period(inv_now, shift)
         s_inv = max(s_inv, lo)
         e_inv = min(e_inv, hi)
         s_inv = (s_inv + timedelta(seconds=59)).replace(second=0, microsecond=0)  # start: round up
