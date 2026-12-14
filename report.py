@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from solis import load_env, call
 from octo import gql, get_token, half_hourly
-from config import INVERTER_SN, STANDARD_P as STD_P, CHEAP_P
+from config import INVERTER_SN, STANDARD_P as STD_P, CHEAP_P, in_cheap_window
 
 LONDON = ZoneInfo("Europe/London")
 
@@ -206,8 +206,7 @@ def battery_money(e_days, e_slots, first, last):
         if slot and slot["home_cheap"] + slot["car"] + slot["std"] > 0.01:
             rate = cheap if slot["home_cheap"] + slot["car"] >= slot["std"] else std
         else:      # nothing bought in that half-hour: go by the clock
-            m = t.hour * 60 + t.minute
-            rate = cheap if (m >= 23 * 60 + 30 or m < 5 * 60 + 30) else std
+            rate = cheap if in_cheap_window(t) else std
         d = out[t.date()]
         if bat > 0:
             from_solar = min(bat, max(pv - load, 0))

@@ -45,7 +45,7 @@ def overnight_charge(con, now):
         end += timedelta(days=1)
     rows = con.execute("SELECT ts, soc, battery_w FROM inverter_5min WHERE ts >= ? AND ts <= ? AND soc IS NOT NULL ORDER BY ts",
                        (utc(start), utc(min(end, now)))).fetchall()
-    title, target = f"Overnight charge ({start:%a} night)", float(st["soc"])
+    title, target = f"Overnight charge ({start - timedelta(hours=12):%a} night)", float(st["soc"])
     if len(rows) < 6:
         return CHECK, title, "Too few inverter readings for last night to tell."
     first, peak = rows[0][1], max(r[1] for r in rows)
