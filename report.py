@@ -200,14 +200,17 @@ def battery_money(e_days, e_slots, first, last):
         nxt = datetime.fromisoformat(rows[i + 1][0]).astimezone(LONDON) if i + 1 < len(rows) else t + timedelta(minutes=5)
         hours = min((nxt - t).total_seconds(), 600) / 3600
         bat, load, pv = float(bat or 0), float(load or 0), float(pv or 0)
-        if abs(bat) < IDLE_W:
-            continue
         slot = e_slots[t.date()][t.hour * 2 + t.minute // 30] if t.date() in e_slots else None
         if slot and slot["home_cheap"] + slot["car"] + slot["std"] > 0.01:
             rate = cheap if slot["home_cheap"] + slot["car"] >= slot["std"] else std
         else:      # nothing bought in that half-hour: go by the clock
             rate = cheap if in_cheap_window(t) else std
         d = out[t.date()]
+        d["readings"] += 1
+        d["direct_kwh"] += min(pv, load) * hours / 1000          # solar used by the house as it was generated
+        d["direct_p"] += min(pv, load) * hours / 1000 * rate
+        if abs(bat) < IDLE_W:
+            continue
         if bat > 0:
             from_solar = min(bat, max(pv - load, 0))
             d["solar_kwh"] += from_solar * hours / 1000
@@ -218,6 +221,100 @@ def battery_money(e_days, e_slots, first, last):
             kwh = -bat * hours / 1000 * EFFICIENCY
             d["out_kwh"] += kwh
             d["out_p"] += kwh * rate
+    return out
+
+
+SOLAR_FIRST_KWH = 3.3     # solar the house uses directly on a day before any is left over for the battery
+CALIBRATION_DAYS = 60     # days used to scale the daily-totals model to the 5-minute figures
+
+
+def year_view(today):
+    """Per month for the last twelve: what electricity cost, and estimates of what solar and the battery saved.
+
+    From energy.db. Each kWh the house did not buy is credited once, to solar or to the battery:
+      solar    solar the house used as it was generated
+      battery  what the battery supplied, less what charging it from the grid cost (stored solar counts here)
+    Days with 5-minute inverter readings are worked out by battery_money, as in the email's battery card.
+    Earlier days have only the inverter's daily totals, which do not say where the battery's charge came from
+    or when it was used. For those a simple model is used (solar beyond SOLAR_FIRST_KWH a day goes to the
+    battery; charging at the cheap rate, use at the standard rate) and then scaled by how far that model was
+    from the measured figures over the first CALIBRATION_DAYS days that have both. Months that rely on it are
+    marked rough. Returns [] if there is no data.
+    """
+    try:
+        import db
+        con = db.connect()
+        elec = con.execute("SELECT start, home_cheap_kwh, ev_cheap_kwh, std_kwh, cost_p, standing_p FROM elec_halfhour "
+                           "WHERE cost_p IS NOT NULL ORDER BY start").fetchall()
+        inv = {r[0]: [float(x or 0) for x in r[1:]] for r in con.execute(
+            "SELECT day, pv_kwh, export_kwh, bat_charge_kwh, bat_discharge_kwh FROM inverter_daily")}
+        first5 = con.execute("SELECT MIN(ts) FROM inverter_5min").fetchone()[0]
+        con.close()
+    except Exception as e:
+        print(f"yearly view not worked out: {e!r}")
+        return []
+    months = defaultdict(lambda: defaultdict(float))
+    e_days = defaultdict(lambda: defaultdict(float))
+    e_slots = defaultdict(lambda: [dict(home_cheap=0.0, car=0.0, std=0.0) for _ in range(48)])
+    for start, home, car, std_kwh, cost, standing in elec:
+        t = datetime.fromisoformat(start).astimezone(LONDON)
+        m, d, slot = months[(t.year, t.month)], e_days[t.date()], e_slots[t.date()][t.hour * 2 + t.minute // 30]
+        m["paid_p"] += cost + (standing or 0)
+        m["kwh"] += home + car + std_kwh
+        slot["home_cheap"] += home
+        slot["car"] += car
+        slot["std"] += std_kwh
+        for x in (m, d):
+            if home + car > 0.01 and std_kwh < 0.01:       # half-hours wholly at one rate give the rates
+                x["cheap_kwh"] += home + car
+                x["cheap_p"] += cost
+            elif std_kwh > 0.01 and home + car < 0.01:
+                x["peak_kwh"] += std_kwh
+                x["peak_p"] += cost
+    measured = {}
+    if first5:
+        since = datetime.fromisoformat(first5).astimezone(LONDON).date()
+        recent = {d: v for d, v in e_days.items() if d >= since}
+        measured = {d: v for d, v in battery_money(recent, e_slots, since, today).items() if v["readings"] >= 144}      # at least half a day of readings
+
+    def model(d):
+        """(solar saving, battery saving) in pence for one day, from the inverter's daily totals."""
+        x, m = e_days[d], months[(d.year, d.month)]
+        std = x["peak_p"] / x["peak_kwh"] if x["peak_kwh"] > 0.5 else m["peak_p"] / m["peak_kwh"] if m["peak_kwh"] > 1 else STD_P
+        cheap = x["cheap_p"] / x["cheap_kwh"] if x["cheap_kwh"] > 0.2 else std     # a flat-rate day has no cheap rate
+        pv, export, charge, discharge = inv.get(d.isoformat(), (0, 0, 0, 0))
+        used = max(pv - export, 0)
+        to_battery = min(charge, max(used - SOLAR_FIRST_KWH, 0))
+        return (used - to_battery) * std, discharge * std - (charge - to_battery) * cheap
+
+    both = sorted(d for d in measured if d in e_days)[:CALIBRATION_DAYS]
+    scale = [1.0, 1.0]
+    if len(both) >= 14:
+        got = (sum(measured[d]["direct_p"] for d in both), sum(measured[d]["out_p"] - measured[d]["grid_p"] for d in both))
+        for k in (0, 1):
+            modelled = sum(model(d)[k] for d in both)
+            scale[k] = got[k] / modelled if modelled > 0 else 1.0
+    out = []
+    for i in range(11, -1, -1):
+        y, mo = (today.year * 12 + today.month - 1 - i) // 12, (today.year * 12 + today.month - 1 - i) % 12 + 1
+        m = months.get((y, mo))
+        if not m:
+            continue
+        mdays = [d for d in e_days if (d.year, d.month) == (y, mo)]
+        solar_p = battery_p = 0.0
+        rough = 0
+        for d in mdays:
+            if d in measured:
+                solar_p += measured[d]["direct_p"]
+                battery_p += measured[d]["out_p"] - measured[d]["grid_p"]
+            else:
+                s, b = model(d)
+                solar_p += s * scale[0]
+                battery_p += b * scale[1]
+                rough += 1
+        last_day = (datetime(y + mo // 12, mo % 12 + 1, 1) - timedelta(days=1)).day
+        out.append(dict(month=datetime(y, mo, 1).date(), paid_p=m["paid_p"], solar_p=solar_p, battery_p=battery_p, kwh=m["kwh"],
+                        partial=len(mdays) < last_day, rough=rough > len(mdays) / 2, scale=scale))
     return out
 
 
@@ -252,8 +349,9 @@ def build(env):
         store_events(focus, events)
     chart = power_chart(env, focus) if focus else None
     b_days = battery_money(e_days, e_slots, start, today)
+    year = year_view(today)
     r = dict(events=events, today=today, week_start=week_start, month_start=month_start, start=start,
-             e_days=e_days, e_slots=e_slots, g_days=g_days, focus=focus, soc=soc, pv=pv, uncosted=bool(uncosted), chart=chart, b_days=b_days)
+             e_days=e_days, e_slots=e_slots, g_days=g_days, focus=focus, soc=soc, pv=pv, uncosted=bool(uncosted), chart=chart, b_days=b_days, year=year)
     try:
         import health
         r["health"] = health.run(env, r)
@@ -292,7 +390,7 @@ HEALTH_LABEL = {"ok": ("OK", "#0aac23", "#ffffff"), "check": ("Check", "#fbb315"
 
 
 def money(p):
-    return f"£{p / 100:,.2f}"
+    return f"{'-' if p <= -0.5 else ''}£{abs(p) / 100:,.2f}"
 
 
 def event_rows(ev):
@@ -337,6 +435,15 @@ def as_text(r):
                 f"  {'Battery saving (estimate)':<32}{money(e['battery']['out_p'] - e['battery']['grid_p'])}  "
                 f"(supplied {e['battery']['out_kwh']:.1f} kWh worth {money(e['battery']['out_p'])})",
                 f"  {'Gas':<32}{money(g['cost'])}  ({g['kwh']:.1f} kWh, {g['days']:.0f} days of data)", ""]
+    if r.get("year"):
+        out += ["Electricity by month: cost, and estimated savings from solar and the battery (* = part month, ~ = rough: from daily totals only)",
+                f"{'Month':<10}{'paid':>10}{'solar':>10}{'battery':>10}{'without':>10}"]
+        for m in r["year"]:
+            out.append(f"{m['month']:%b %Y}{('*' if m['partial'] else '') + ('~' if m['rough'] else ''):<2}{money(m['paid_p']):>10}{money(m['solar_p']):>10}"
+                       f"{money(m['battery_p']):>10}{money(m['paid_p'] + m['solar_p'] + m['battery_p']):>10}")
+        tot = lambda k: sum(m[k] for m in r["year"])
+        out += [f"{'Total':<10}{money(tot('paid_p')):>10}{money(tot('solar_p')):>10}{money(tot('battery_p')):>10}"
+                f"{money(tot('paid_p') + tot('solar_p') + tot('battery_p')):>10}", ""]
     out.append(f"{'Day':<12}{'elec kWh':>9}{'cheap':>7}{'std':>7}{'elec':>8}{'gas kWh':>9}{'gas':>8}{'total':>8}")
     for d in sorted(set(r["e_days"]) | set(r["g_days"])):
         if d < min(r["month_start"], r["week_start"]):
@@ -379,7 +486,7 @@ def nice_max(v):
     return v
 
 
-def columns(series, colours, top, unit, labels, height=120, value_fmt="{:g}"):
+def columns(series, colours, top, unit, labels, height=120, value_fmt="{:g}", gap=1):
     """Stacked column chart. series: list of per-column lists (bottom segment first)."""
     n = len(series[0])
     cells = []
@@ -388,11 +495,11 @@ def columns(series, colours, top, unit, labels, height=120, value_fmt="{:g}"):
         for s, colour in reversed(list(zip(series, colours))):   # emit top segment first
             px = round(height * min(s[i], top) / top) if top else 0
             if px >= 1:
-                gap = "border-top:2px solid #ffffff;" if segs else ""
-                segs.append(f'<div style="height:{px}px;background:{colour};{gap}font-size:0;line-height:0">&nbsp;</div>')
-        cells.append(f'<td valign="bottom" style="padding:0 1px;height:{height}px">{"".join(segs)}</td>')
+                line = "border-top:2px solid #ffffff;" if segs else ""
+                segs.append(f'<div style="height:{px}px;background:{colour};{line}font-size:0;line-height:0">&nbsp;</div>')
+        cells.append(f'<td valign="bottom" style="padding:0 {gap}px;height:{height}px">{"".join(segs)}</td>')
     ticks = "".join(
-        f'<td colspan="{span}" style="{FONT};font-size:11px;color:{INK2};padding-top:4px;text-align:left">{text}</td>'
+        f'<td colspan="{span}" style="{FONT};font-size:11px;color:{INK2};padding-top:4px;text-align:{"center" if gap > 1 else "left"}">{text}</td>'
         for text, span in labels)
     axis = (f'<td valign="top" style="{FONT};font-size:11px;color:{INK2};padding-right:6px;text-align:right;white-space:nowrap">'
             f'{value_fmt.format(top)} {unit}</td>')
@@ -544,6 +651,36 @@ def as_html(r, chart_src="cid:" + CHART_CID):
         body = '<table role="presentation" cellpadding="0" cellspacing="0" width="100%">' + "".join(
             f"<tr><td {td}>{a}</td><td {num}>{b}</td><td {num}>{c}</td></tr>" for a, b, c in rows) + "</table>"
         parts.append(card(title, f"{share:.0f}% of electricity at the cheap rate. Gas has {g['days']:.0f} day(s) of data.", body))
+
+    if r.get("year"):
+        ym = r["year"]
+        pounds = lambda k: [max(m[k], 0) / 100 for m in ym]
+        top = nice_max(max(max(m["paid_p"], 0) + max(m["solar_p"], 0) + max(m["battery_p"], 0) for m in ym) / 100)
+        tot = lambda k: sum(m[k] for m in ym)
+        without = lambda m: m["paid_p"] + m["solar_p"] + m["battery_p"]
+        head = "".join(f'<th {num if i else td}>{h}</th>' for i, h in enumerate(
+            ("Month", "Paid", "Solar saved", "Battery saved", "Without either")))
+        body = "".join(f"<tr><td {td}>{m['month']:%b %Y}{' *' if m['partial'] else ''}{' †' if m['rough'] else ''}</td><td {num}>{money(m['paid_p'])}</td>"
+                       f"<td {num}>{money(m['solar_p'])}</td><td {num}>{money(m['battery_p'])}</td><td {num}>{money(without(m))}</td></tr>"
+                       for m in reversed(ym))
+        foot = (f"<tr><td {td}><b>Total</b></td><td {num}><b>{money(tot('paid_p'))}</b></td><td {num}><b>{money(tot('solar_p'))}</b></td>"
+                f"<td {num}><b>{money(tot('battery_p'))}</b></td><td {num}><b>{money(sum(map(without, ym)))}</b></td></tr>")
+        note = ("* Part month. " if any(m["partial"] for m in ym) else "") + (
+            "† Rough: the inverter's 5-minute readings do not go back this far, so these savings are worked out from "
+            "its daily totals and scaled to match the later months. " if any(m["rough"] for m in ym) else "") + (
+            "The savings are estimates: each kWh the house did not have to buy is valued at the rate it would have cost at the time, "
+            "less what charging the battery from the grid cost. Solar stored in the battery and used later counts as "
+            "a battery saving. A month in which the battery cost more than it saved "
+            "shows as a minus in the table and as nothing in the chart.")
+        parts.append(card("Electricity by month: cost against solar and battery",
+                          f"The full height of each column is what the month's electricity would have cost with neither. "
+                          f"Solar and battery have saved an estimated {money(tot('solar_p') + tot('battery_p'))} over these months.",
+                          legend([("Paid to Octopus", BLUE), ("Saved by solar", YELLOW), ("Saved by battery", AQUA)])
+                          + columns([pounds("paid_p"), pounds("solar_p"), pounds("battery_p")], [BLUE, YELLOW, AQUA], top, "",
+                                    [(f"{m['month']:%b}", 1) for m in ym], height=150, value_fmt="£{:g}", gap=6)
+                          + f'<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin-top:12px">'
+                            f"<tr>{head}</tr>{body}{foot}</table>"
+                          + f'<div style="{FONT};font-size:12px;color:{INK2};margin-top:8px">{note}</div>'))
 
     head = "".join(f'<th {num if i else td}>{h}</th>' for i, h in enumerate(
         ("Day", "Elec kWh", "Cheap", "Standard", "Elec", "Gas kWh", "Gas", "Total")))

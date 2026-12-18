@@ -23,7 +23,9 @@ to see the car-charging schedule and what each half-hour cost.
   get an email.
 - **Emails a daily report.** Electricity and gas cost for the latest day, week and
   month; a chart of power through the day; car and battery charging events; an
-  estimate of what the battery saved; and a health check of the automation itself.
+  estimate of what the battery saved; a month-by-month chart of electricity cost
+  against what solar and the battery saved over the last year; and a health check of
+  the automation itself.
 - **Keeps a history.** Everything it reads and everything it does goes into a local
   SQLite database, `energy.db`.
 
@@ -105,6 +107,7 @@ these first and read what they say:
 python3 profiles.py --show      # the seasonal profiles
 python3 profiles.py             # what it would change on the inverter (changes nothing)
 python3 collect.py --daily      # fill energy.db with recent data
+python3 collect.py --backfill-electricity 2026-02-01   # once: Octopus history from that date, for the yearly chart
 python3 health.py               # the health check
 python3 report.py --html report.html   # build the daily report without sending it
 python3 alert.py --test         # send a sample alert email
@@ -190,6 +193,7 @@ Files written at run time, all ignored by git: `energy.db`, `*.log`, `*_state.js
 | `.env`, `BATTERYCOUNT` and `BATTERYKWH` | How many batteries, and the size of each | 1 of 4.8 kWh |
 | `.env`, `EXPORTRATEP` | What you are paid for export | blank: no export |
 | `profiles.py`, `BASE` | Months and charge target for each season, for one 4.8 kWh battery | 100%, except summer (45%) |
+| `report.py`, `SOLAR_FIRST_KWH` | Solar the house uses directly each day before any reaches the battery; used only in the yearly chart, for days older than the 5-minute readings | 3.3 kWh |
 | `profiles.py`, `DAY_KWH` | What your house takes from the battery on a day with no solar | 14.5 kWh |
 | `profiles.py`, `FIXED` | Discharge floor and force-charge level | 12% and 10% |
 | `alert.py`, `THRESHOLD_KW` | House load that counts as a car charging | 6 kW (a 7 kW charger) |
