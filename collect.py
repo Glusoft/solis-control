@@ -8,6 +8,7 @@ snapshot of the inverter's settings.
 
 Usage:  python3 collect.py           # normal run
         python3 collect.py --daily   # force the once-a-day part as well
+        python3 collect.py --backfill-electricity 2026-02-01   # one-off: Octopus history from that date
 """
 import json, os, sys, time, urllib.request
 from datetime import datetime, timedelta, timezone
@@ -68,22 +69,47 @@ def octopus_slots(env, con, tok):
                     (utc(c["start"]), utc(c["end"]), -float(c["delta"] or 0), meta.get("source"), meta.get("location")))
 
 
-def electricity(env, con, tok, days_back=4):
+def electricity(env, con, tok, days_back=4, first=None, last=None):
+    """Store Octopus's half-hourly usage and cost split. Returns the number of half-hours stored."""
     today = datetime.now(LONDON).date()
-    start = datetime.combine(today - timedelta(days=days_back), datetime.min.time(), LONDON)
-    end = datetime.combine(today + timedelta(days=1), datetime.min.time(), LONDON)
+    start = datetime.combine(first or today - timedelta(days=days_back), datetime.min.time(), LONDON)
+    end = datetime.combine((last or today) + timedelta(days=1), datetime.min.time(), LONDON)
+    stored = 0
     for n in half_hourly(env, tok, start.isoformat(), end.isoformat()):
         v = dict(home=0.0, ev=0.0, std=0.0, cost=0.0, standing=0.0)
+        parts = []
         for s in n["metaData"]["statistics"] or []:
             pence = float((s.get("costInclTax") or {}).get("estimatedAmount") or 0)
             if s["type"] == "STANDING_CHARGE_COST":
                 v["standing"] += pence
                 continue
-            label, kwh = s.get("label") or "", float(s.get("value") or 0)
             v["cost"] += pence
-            v["ev" if (label.startswith("EV") and "Low" in label) else "home" if "Low" in label else "std"] += kwh
+            parts.append((s.get("label") or "", float(s.get("value") or 0), pence))
+        # Older readings (and flat-rate tariffs) carry the cost but no kWh per rate: share the
+        # half-hour's kWh between the rates by cost, which is exact when there is only one rate.
+        if parts and not any(kwh for _, kwh, _ in parts):
+            total_p = sum(p for _, _, p in parts)
+            parts = [(label, float(n["value"]) * (p / total_p if total_p else 1 / len(parts)), p) for label, _, p in parts]
+        for label, kwh, _ in parts:
+            low = "Low" in label or "OFF_PEAK" in label.upper()
+            v["ev" if (label.startswith("EV") and low) else "home" if low else "std"] += kwh
         con.execute("INSERT OR REPLACE INTO elec_halfhour VALUES (?,?,?,?,?,?)",
                     (utc(n["startAt"]), v["home"], v["ev"], v["std"], v["cost"], v["standing"]))
+        stored += 1
+    return stored
+
+
+def backfill_electricity(env, con, tok, first):
+    """One-off: fetch Octopus's half-hourly history from `first` up to where stored readings are complete."""
+    have = (con.execute("SELECT MAX(start) FROM elec_halfhour WHERE cost_p IS NULL").fetchone()[0]     # stored without a cost
+            or con.execute("SELECT MIN(start) FROM elec_halfhour").fetchone()[0])
+    stop = datetime.fromisoformat(have).astimezone(LONDON).date() if have else datetime.now(LONDON).date()
+    while first <= stop:
+        last = min(first + timedelta(days=29), stop)
+        n = electricity(env, con, tok, first=first, last=last)
+        con.commit()
+        print(f"{first} to {last}: {n} half-hours")
+        first = last + timedelta(days=1)
 
 
 def gas(env, con, tok, days_back=10):
@@ -160,6 +186,11 @@ def main():
     con = db.connect()
     errors = []
     today = datetime.now(LONDON).date()
+    if "--backfill-electricity" in sys.argv:
+        first = datetime.strptime(sys.argv[sys.argv.index("--backfill-electricity") + 1], "%Y-%m-%d").date()
+        backfill_electricity(env, con, get_token(env), first)
+        con.close()
+        return
     step("inverter 5-min", lambda: inverter_5min(env, con, today), errors)
     tok = None
     try:
