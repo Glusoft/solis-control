@@ -1,7 +1,8 @@
 """Collect observations into energy.db. Read-only towards the inverter and Octopus.
 
 Every run (cron, every 10 minutes): inverter 5-minute readings for today, and
-Octopus's planned and completed smart-charge slots and car states.
+Octopus's planned and completed smart-charge slots and car states, and the heating's
+recent history from Home Assistant if that is set up.
 Once a day: Octopus half-hourly electricity and daily gas for recent days, the
 inverter's daily totals, tomorrow's solar forecast with recent actuals, and a
 snapshot of the inverter's settings.
@@ -19,7 +20,7 @@ sys.path.insert(0, HERE)
 from solis import load_env, call
 from octo import gql, get_token, half_hourly
 from config import INVERTER_SN, LAT, LON
-import db
+import db, heating
 
 LONDON = ZoneInfo("Europe/London")
 SETTINGS = {636: "work mode", 5946: "charge slot 1 time", 5928: "charge slot 1 target",
@@ -199,6 +200,8 @@ def main():
         errors.append(f"octopus token: {e}"[:200])
     if tok:
         step("octopus slots", lambda: octopus_slots(env, con, tok), errors)
+    if heating.configured():
+        step("heating", lambda: heating.collect(con), errors)
     con.commit()
     if datetime.now(LONDON).hour < 6:      # Solis can be hours late with the evening's readings, so keep refetching
         step("inverter 5-min yesterday (refetch)", lambda: inverter_5min(env, con, today - timedelta(days=1)), errors)

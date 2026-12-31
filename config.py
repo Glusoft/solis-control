@@ -50,3 +50,22 @@ def in_cheap_window(t):
     """True if local time t falls in the cheap-rate window, which may run past midnight."""
     m, a, b = t.hour * 60 + t.minute, minutes(CHEAP_START), minutes(CHEAP_END)
     return a <= m < b if a < b else m >= a or m < b
+
+
+# ---------- Heating, read from Home Assistant (optional) ----------
+
+def _named(key):
+    """'Label=entity_id, Label=entity_id' as a list of (label, entity id). A bare entity id is its own label."""
+    out = []
+    for part in (ENV.get(key) or "").split(","):
+        label, _, entity = part.strip().rpartition("=")
+        if entity.strip():
+            out.append((label.strip() or entity.strip(), entity.strip()))
+    return out
+
+
+HA_URL = (ENV.get("HAURL") or "").strip().rstrip("/")
+HA_TOKEN = (ENV.get("HATOKEN") or "").strip()
+HA_ZONES = _named("HAHEATING")            # thermostats (climate entities)
+HA_HOTWATER = _named("HAHOTWATER")        # on/off sensors
+HA_OUTSIDE = (ENV.get("HAOUTSIDE") or "").strip()   # a weather entity, for the outside temperature

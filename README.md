@@ -26,6 +26,11 @@ to see the car-charging schedule and what each half-hour cost.
   estimate of what the battery saved; a month-by-month chart of electricity cost
   against what solar and the battery saved over the last year; and a health check of
   the automation itself.
+- **Optionally reports on the heating.** If you run Home Assistant and it can see
+  your thermostats, the daily report gains a heating card: room and target
+  temperature through the day, when each zone was calling for heat, and gas used
+  against the outside temperature. It only reads; it never changes the heating. See
+  the `HA...` settings in `.env.example`.
 - **Keeps a history.** Everything it reads and everything it does goes into a local
   SQLite database, `energy.db`.
 
@@ -179,7 +184,8 @@ Run either the container or the cron lines above, not both.
 | `collect.py` | every 10 min | Stores inverter readings, Octopus slots, billing and weather in `energy.db` |
 | `report.py` | daily | Builds and emails the daily report |
 | `health.py` | with the report | The health check; run it by hand at any time |
-| `daychart.py` | with the report | Draws the power chart |
+| `daychart.py` | with the report | Draws the power chart and the heating chart |
+| `heating.py` | with `collect.py` | Optional: reads thermostats from Home Assistant for the heating card |
 | `solis.py`, `octo.py`, `db.py`, `config.py` | | Helpers for SolisCloud, Octopus, the database and `.env` |
 
 Files written at run time, all ignored by git: `energy.db`, `*.log`, `*_state.json`,
