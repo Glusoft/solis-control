@@ -30,7 +30,7 @@ to see the car-charging schedule and what each half-hour cost.
   your thermostats, the daily report gains a heating card: room and target
   temperature through the day, when each zone was calling for heat, and gas used
   against the outside temperature. It only reads; it never changes the heating. See
-  the `HA...` settings in `.env.example`.
+  [Heating from Home Assistant](#heating-from-home-assistant-hive).
 - **Keeps a history.** Everything it reads and everything it does goes into a local
   SQLite database, `energy.db`.
 
@@ -173,6 +173,98 @@ docker compose run --rm solis-control python3 alert.py --test
 run `docker compose up -d --build` again.
 
 Run either the container or the cron lines above, not both.
+
+## Heating from Home Assistant (Hive)
+
+Optional. If Home Assistant can already see your Hive heating, the daily report can
+include a heating card:
+
+- a chart of room temperature and target for each zone through the day, with bars
+  underneath showing when each zone was calling for heat and when hot water was on;
+- for the latest day, how long each zone called for heat and its average, lowest and
+  highest room temperature, with the outside temperature;
+- the last 14 days of heating hours beside outside temperature and gas used.
+
+It only reads Home Assistant's history. Nothing here changes the heating, and nothing
+talks to Hive directly.
+
+This assumes the Hive integration is already set up in Home Assistant, and that Home
+Assistant can be reached from the machine running these scripts.
+
+### 1. Find the entity names
+
+In Home Assistant go to **Settings > Devices & services > Entities** and search for
+`hive`. You need:
+
+| What | Looks like | Notes |
+|---|---|---|
+| A thermostat for each zone | `climate.downstairs`, `climate.upstairs` | One per Hive thermostat |
+| Hot water on/off | `binary_sensor.hotwater_state` | Only if you have Hive hot water |
+| Outside temperature | `weather.forecast_home` | Home Assistant's own weather forecast, not part of Hive |
+
+Click an entity to see its exact ID. Yours may be named after your own rooms.
+
+### 2. Check Home Assistant is keeping history
+
+Open **History** in the sidebar and pick one of the thermostats. If you see a
+temperature line, history is on, which is the default. Home Assistant keeps about ten
+days.
+
+### 3. Create an access token
+
+1. Click your name at the bottom of the sidebar to open your profile.
+2. Open the **Security** tab and scroll to **Long-lived access tokens**.
+3. Click **Create token**, give it a name such as `solis-control`, and copy the token.
+   It is shown only once.
+
+Treat the token like a password: it gives access to everything in your Home Assistant.
+It belongs in `.env` and nowhere else. You can delete it from the same page at any time.
+
+### 4. Fill in `.env`
+
+```sh
+HAURL=http://localhost:8123
+HATOKEN=paste-the-token-here
+HAHEATING=Downstairs=climate.downstairs,Upstairs=climate.upstairs
+HAHOTWATER=Hot water=binary_sensor.hotwater_state
+HAOUTSIDE=weather.forecast_home
+```
+
+- `HAURL` is Home Assistant's address as seen from where the scripts run. Use
+  `http://localhost:8123` if they are on the same machine.
+- `HAHEATING` is a list of `Name=entity`, separated by commas. The name is what the
+  report calls the zone.
+- Leave `HAHOTWATER` or `HAOUTSIDE` blank if you do not have them.
+- Leave `HATOKEN` blank to switch the whole thing off.
+
+### 5. Check it
+
+```sh
+python3 heating.py                     # fetches now and prints the last few days
+python3 report.py --html report.html   # the heating card should be in the report
+```
+
+The first run pulls everything Home Assistant has, up to ten days. After that
+`collect.py` keeps it up to date every 10 minutes, and the card appears in the next
+daily report. A day that is only partly recorded is marked as a part day.
+
+### In Docker
+
+Inside the container, `localhost` is the container itself, not the machine running Home
+Assistant. Set `HAURL` to that machine's address on your network instead, for example
+`http://192.168.1.20:8123`.
+
+### What the figures mean
+
+- **Calling for heat** is the time a thermostat was asking the boiler for heat. It is
+  not gas burned: the boiler varies its output, and two zones can call at once.
+- **Hive is read about every two minutes**, so short bursts are approximate.
+- **Hot water** shows when it was scheduled on, not when the cylinder was actually
+  taking heat. The cylinder's own thermostat decides that, and Hive does not report it.
+- **Gas** comes from Octopus a day or more late, so the newest days show a dash.
+
+Other thermostats should work too, as long as Home Assistant shows them as `climate`
+entities that report whether they are heating. Only Hive has been tested.
 
 ## The scripts
 
