@@ -28,6 +28,11 @@ CREATE TABLE IF NOT EXISTS weather (             -- solar radiation, MJ/m2 per d
   day TEXT PRIMARY KEY, forecast_mj REAL, forecast_made TEXT, actual_mj REAL, sunshine_h REAL);
 CREATE TABLE IF NOT EXISTS inverter_settings (   -- daily snapshot, to catch settings changing unnoticed
   ts TEXT, cid INTEGER, name TEXT, value TEXT, PRIMARY KEY (ts, cid));
+CREATE TABLE IF NOT EXISTS heating_log (         -- Home Assistant: each change in a thermostat, hot water or outside temperature
+  ts TEXT, entity TEXT,                          -- UTC, ISO 8601
+  state TEXT,                                    -- heating/idle/off for a thermostat, on/off for hot water; NULL = not known
+  current REAL, target REAL,                     -- temperatures in C, where the entity has them
+  PRIMARY KEY (ts, entity));
 CREATE TABLE IF NOT EXISTS actions (             -- everything the automation did, and why
   ts TEXT, source TEXT, what TEXT, detail TEXT);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);

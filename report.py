@@ -19,6 +19,7 @@ sys.path.insert(0, HERE)
 from solis import load_env, call
 from octo import gql, get_token, half_hourly
 from config import INVERTER_SN, STANDARD_P as STD_P, CHEAP_P, in_cheap_window
+import heating
 
 LONDON = ZoneInfo("Europe/London")
 
@@ -321,6 +322,36 @@ def year_view(today):
 RETRIES, RETRY_WAIT = 24, 600      # wait up to four hours for Octopus to publish and cost yesterday
 
 
+def heating_view(today):
+    """The latest day of heating in detail and the last 14 days in brief, from energy.db.
+    None if heating is not set up or nothing is recorded yet."""
+    if not (heating.HA_ZONES or heating.HA_HOTWATER):
+        return None
+    try:
+        import db
+        con = db.connect()
+        days = heating.recent(con, today - timedelta(days=1), 14)
+        con.close()
+    except Exception as e:
+        print(f"heating not read: {e!r}")
+        return None
+    if not days:
+        return None
+    h = dict(days=days, focus=days[-1], png=None, series=[])
+    try:
+        import daychart
+        h["series"] = daychart.heating_series(h["focus"])
+        h["png"] = daychart.render_heating(h["focus"], LONDON)
+    except Exception as e:
+        print(f"heating chart not drawn: {e!r}")
+    return h
+
+
+def hm(hours):
+    m = round(hours * 60)
+    return f"{m // 60} h {m % 60:02d} min" if m >= 60 else f"{m} min"
+
+
 def build(env):
     today = datetime.now(LONDON).date()
     month_start = today.replace(day=1)
@@ -351,7 +382,8 @@ def build(env):
     b_days = battery_money(e_days, e_slots, start, today)
     year = year_view(today)
     r = dict(events=events, today=today, week_start=week_start, month_start=month_start, start=start,
-             e_days=e_days, e_slots=e_slots, g_days=g_days, focus=focus, soc=soc, pv=pv, uncosted=bool(uncosted), chart=chart, b_days=b_days, year=year)
+             e_days=e_days, e_slots=e_slots, g_days=g_days, focus=focus, soc=soc, pv=pv, uncosted=bool(uncosted), chart=chart, b_days=b_days, year=year,
+             heat=heating_view(today))
     try:
         import health
         r["health"] = health.run(env, r)
@@ -435,6 +467,28 @@ def as_text(r):
                 f"  {'Battery saving (estimate)':<32}{money(e['battery']['out_p'] - e['battery']['grid_p'])}  "
                 f"(supplied {e['battery']['out_kwh']:.1f} kWh worth {money(e['battery']['out_p'])})",
                 f"  {'Gas':<32}{money(g['cost'])}  ({g['kwh']:.1f} kWh, {g['days']:.0f} days of data)", ""]
+    h = r.get("heat")
+    if h:
+        f = h["focus"]
+        o = f["outside"]
+        out.append(f"Heating, {f['day']:%a %d %b}" + (" (part day)" if f["partial"] else "")
+                   + (f". Outside averaged {o['mean']:.1f}C ({o['low']:.1f} to {o['high']:.1f})." if o else ""))
+        for z in f["zones"]:
+            t = z["temp"]
+            out.append(f"  {z['label']:<14}called for heat {hm(z['on_h']):<12}"
+                       + (f"room {t['mean']:.1f}C ({t['low']:.1f} to {t['high']:.1f})" if t else ""))
+        for w in f["water"]:
+            out.append(f"  {w['label']:<14}scheduled on   {hm(w['on_h'])}")
+        names = [x["label"] for x in f["zones"] + f["water"]]
+        out += ["", "Heating by day: hours calling for heat (hot water: hours scheduled on); * = part day",
+                f"{'Day':<12}{'outside':>8}" + "".join(f"{n[:11]:>12}" for n in names) + f"{'gas kWh':>9}"]
+        for v in h["days"]:
+            g = r["g_days"].get(v["day"])
+            out.append(f"{v['day']:%a %d %b}{'*' if v['partial'] else ' '} "
+                       + (f"{v['outside']['mean']:>7.1f}C" if v["outside"] else f"{'-':>8}")
+                       + "".join(f"{x['on_h']:>12.1f}" for x in v["zones"] + v["water"])
+                       + (f"{g['kwh']:>9.1f}" if g else f"{'-':>9}"))
+        out.append("")
     if r.get("year"):
         out += ["Electricity by month: cost, and estimated savings from solar and the battery (* = part month, ~ = rough: from daily totals only)",
                 f"{'Month':<10}{'paid':>10}{'solar':>10}{'battery':>10}{'without':>10}"]
@@ -541,9 +595,10 @@ HOURS = [(f"{h:02d}:00", 6) for h in range(0, 24, 3)]
 
 
 CHART_CID = "daychart"
+HEAT_CID = "heatchart"
 
 
-def as_html(r, chart_src="cid:" + CHART_CID):
+def as_html(r, chart_src="cid:" + CHART_CID, heat_src="cid:" + HEAT_CID):
     f = r["focus"]
     parts = [f'<tr><td style="padding:4px 0 16px"><div style="{FONT};font-size:22px;font-weight:700;color:{INK}">Home energy</div>'
              f'<div style="{FONT};font-size:13px;color:{INK2}">{r["today"]:%A %d %B %Y}. Octopus estimates, not a bill.</div></td></tr>']
@@ -623,6 +678,47 @@ def as_html(r, chart_src="cid:" + CHART_CID):
 
     td = f'style="{FONT};font-size:13px;color:{INK};padding:6px 10px 6px 0;border-bottom:1px solid {GRID}"'
     num = f'style="{FONT};font-size:13px;color:{INK};padding:6px 0 6px 10px;border-bottom:1px solid {GRID};text-align:right;white-space:nowrap"'
+    h = r.get("heat")
+    if h:
+        hf, o = h["focus"], h["focus"]["outside"]
+        th = f'style="{FONT};font-size:12px;color:{INK2};padding:6px 0 6px 10px;border-bottom:1px solid {AXIS};text-align:right"'
+        th_l = f'style="{FONT};font-size:12px;color:{INK2};padding:6px 10px 6px 0;border-bottom:1px solid {AXIS};text-align:left"'
+        note = f'style="{FONT};font-size:12px;color:{INK2};margin-top:8px"'
+        names = [x["label"] for x in hf["zones"] + hf["water"]]
+        body = ""
+        if h["png"]:
+            body += (legend(h["series"])
+                     + f'<img src="{heat_src}" width="600" alt="Step chart of room temperature and target for each heating zone, '
+                       f'with bars below showing when each was on" style="display:block;width:100%;max-width:600px;height:auto;border:0">'
+                     + f'<div {note}>Solid lines are room temperature, dashed lines the target. The bars underneath, top to bottom: '
+                     + ", ".join(names) + ".</div>")
+        rows = "".join(
+            f"<tr><td {td}>{z['label']}</td><td {num}>{hm(z['on_h'])}</td>"
+            + (f"<td {num}>{z['temp']['mean']:.1f}°C</td><td {num}>{z['temp']['low']:.1f} to {z['temp']['high']:.1f}°C</td>" if z["temp"]
+               else f"<td {num}>-</td><td {num}>-</td>") + "</tr>" for z in hf["zones"])
+        rows += "".join(f"<tr><td {td}>{w['label']} (scheduled on)</td><td {num}>{hm(w['on_h'])}</td><td {num}></td><td {num}></td></tr>"
+                        for w in hf["water"])
+        body += (f'<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin-top:10px">'
+                 f"<tr><th {th_l}></th><th {th}>Calling for heat</th><th {th}>Room, average</th><th {th}>Room, range</th></tr>{rows}</table>")
+        drows = ""
+        for v in reversed(h["days"]):
+            g = r["g_days"].get(v["day"])
+            outside = f"{v['outside']['mean']:.1f}°C" if v["outside"] else "-"
+            gas_kwh = f"{g['kwh']:.1f}" if g else "-"
+            drows += (f"<tr><td {td}>{v['day']:%a %d %b}{' *' if v['partial'] else ''}</td>"
+                      f"<td {num}>{outside}</td>"
+                      + "".join(f"<td {num}>{x['on_h']:.1f} h</td>" for x in v["zones"] + v["water"])
+                      + f"<td {num}>{gas_kwh}</td></tr>")
+        body += (f'<div style="{FONT};font-size:13px;font-weight:600;color:{INK};margin:16px 0 2px">By day</div>'
+                 f'<table role="presentation" cellpadding="0" cellspacing="0" width="100%">'
+                 f"<tr><th {th_l}>Day</th><th {th}>Outside</th>" + "".join(f"<th {th}>{n}</th>" for n in names) + f"<th {th}>Gas kWh</th></tr>{drows}</table>"
+                 f'<div {note}>Hours are when a thermostat was calling for heat, read about every two minutes, so short bursts are approximate. '
+                 f"They are not gas burned: the boiler varies its output, and zones can call together. Hot water shows only when it was "
+                 f"scheduled on, not when the cylinder was drawing heat. Gas arrives from Octopus a day or more late. * Part day.</div>")
+        parts.append(card(
+            f"Heating, {hf['day']:%a %d %b}" + (" (part day)" if hf["partial"] else ""),
+            "From Home Assistant." + (f" Outside averaged {o['mean']:.1f}°C, from {o['low']:.1f} to {o['high']:.1f}°C." if o else ""),
+            body))
     if r["b_days"]:
         cols = ([(f"{f:%a %d %b}", total(r["b_days"], f, f, BKEYS))] if f else []) + [
             (name, e["battery"]) for (title, e, g), name in zip(per, ("This week", "This month"))]
@@ -702,8 +798,8 @@ def as_html(r, chart_src="cid:" + CHART_CID):
             f'{"".join(parts)}</table></td></tr></table></body></html>')
 
 
-def send(env, subject, text, html, inline_png=None):
-    """inline_png: optional (content id, PNG bytes) shown in the HTML as <img src="cid:...">."""
+def send(env, subject, text, html, inline_png=()):
+    """inline_png: (content id, PNG bytes) pairs shown in the HTML as <img src="cid:...">."""
     body = {
         "personalizations": [{"to": [{"email": a.strip()} for a in re.split(r"[|,;]", env["REPORTTO"]) if a.strip()]}],
         "from": {"email": env["SENDGRIDFROM"], **({"name": env["SENDGRIDFROMNAME"]} if env.get("SENDGRIDFROMNAME") else {})},
@@ -711,8 +807,8 @@ def send(env, subject, text, html, inline_png=None):
         "content": [{"type": "text/plain", "value": text}, {"type": "text/html", "value": html}],
     }
     if inline_png:
-        body["attachments"] = [{"content": base64.b64encode(inline_png[1]).decode(), "type": "image/png",
-                                "filename": inline_png[0] + ".png", "disposition": "inline", "content_id": inline_png[0]}]
+        body["attachments"] = [{"content": base64.b64encode(png).decode(), "type": "image/png",
+                                "filename": cid + ".png", "disposition": "inline", "content_id": cid} for cid, png in inline_png]
     req = urllib.request.Request(
         "https://api.sendgrid.com/v3/mail/send", data=json.dumps(body).encode(),
         headers={"Authorization": "Bearer " + env["SENDGRIDAPIKEY"], "Content-Type": "application/json"},
@@ -734,14 +830,16 @@ if __name__ == "__main__":
         text = note + "\n\n" + text
         html = f'<p style="{FONT};font-size:14px;color:{INK};background:#fff4e5;padding:10px 14px;border-radius:8px">{note}</p>' + html
     print(text)
+    images = [(cid, png) for cid, png in ((CHART_CID, (r.get("chart") or {}).get("png")), (HEAT_CID, (r.get("heat") or {}).get("png"))) if png]
     if "--html" in sys.argv:
         with open(sys.argv[sys.argv.index("--html") + 1], "w") as f:
-            png = (r.get("chart") or {}).get("png")
-            f.write(html.replace("cid:" + CHART_CID, "data:image/png;base64," + base64.b64encode(png).decode()) if png else html)
+            page = html
+            for cid, png in images:
+                page = page.replace("cid:" + cid, "data:image/png;base64," + base64.b64encode(png).decode())
+            f.write(page)
     if "--send" in sys.argv:
         missing = [k for k in ("SENDGRIDAPIKEY", "SENDGRIDFROM", "REPORTTO") if not env.get(k)]
         if missing:
             sys.exit("Not sent; missing in .env: " + ", ".join(missing))
         print("SendGrid status:", send(env, f"Home energy {r['today']:%d %b}" + (" (electricity costs missing)" if r["uncosted"] else "")
-                                       + (" - health check needs attention" if any(s == "problem" for s, _, _ in r["health"]) else ""), text, html,
-                                       (CHART_CID, r["chart"]["png"]) if r.get("chart") else None))
+                                       + (" - health check needs attention" if any(s == "problem" for s, _, _ in r["health"]) else ""), text, html, images))
